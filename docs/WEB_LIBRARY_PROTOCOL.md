@@ -142,6 +142,52 @@ All IDs are **strings** (the phone's database IDs are 64-bit and don't fit a Jav
 - Updates the chapter's `lastPageRead` and history (last read now). `read: true` marks the chapter read; `read: false` never un-marks a read chapter. When a chapter becomes read, the phone counts it the same way the reader does (stats, XP, the activity), **unless** the title's source is in incognito or incognito mode is on; then nothing is recorded, like the app.
 - The web sends it at most every 5 seconds while reading, when leaving the chapter, and with `read: true` when the last page is reached.
 
+### Browse and search (2026-12-25)
+
+Same protocol number (1). A phone that supports these methods says so in `hello`: the result gains `"features": ["browse"]`. The web shows Browse only when the list has `"browse"`; otherwise it shows "Update Mihon Together on your phone to search your sources." Older phones answer unknown methods with `bad_request`.
+
+#### `sources.list`
+- params: `{}`
+- result: `{"sources": [{"sourceId": "2499283573021220255", "name": "MangaDex", "lang": "en", "supportsLatest": true, "pinned": false}]}`
+- The catalogue sources the app's Browse → Sources tab shows: installed extensions' sources in enabled languages, minus hidden sources; no local source. Order: pinned first, then the app's order (language, then name).
+
+#### `source.icon`
+- params: `{"sourceId": "…"}`
+- result: binary image (PNG) of the extension's icon, at most 96 px wide. Error `not_found` when there is none; the web then shows the first letter.
+
+#### `source.filters`
+- params: `{"sourceId": "…"}`
+- result: `{"filters": [Filter…]}`, a fresh `getFilterList()` in order. A Filter is one of:
+  - `{"type": "header", "name": "…"}`, `{"type": "separator"}`
+  - `{"type": "text", "name": "…", "state": ""}`
+  - `{"type": "checkbox", "name": "…", "state": false}`
+  - `{"type": "tristate", "name": "…", "state": 0}` (0 ignore, 1 include, 2 exclude)
+  - `{"type": "select", "name": "…", "values": ["…"], "state": 0}` (values are `toString()` of each entry)
+  - `{"type": "sort", "name": "…", "values": ["…"], "state": {"index": 0, "ascending": true}}` (`state` may be null)
+  - `{"type": "group", "name": "…", "filters": [Filter…]}` (children are text, checkbox, tristate, select or sort)
+- A source with no filters returns `{"filters": []}`.
+
+#### `source.browse`
+- params: `{"sourceId": "…", "mode": "search", "query": "frieren", "page": 1, "filters": null}`
+- `mode`: `popular`, `latest` (only when `supportsLatest`) or `search`. `query` is used only for `search` (may be empty). `page` starts at 1.
+- `filters` (only for `search`): null for the source's defaults, or an array with one entry per filter of `source.filters`, in the same order: the new `state` for text/checkbox/tristate/select/sort, `null` for header and separator, and for a group an array with one state per child. The phone builds a fresh `getFilterList()`, applies the states by position and checks each type and range (a select/sort index inside `values`, tristate 0–2); a different length or a wrong type is `bad_request` ("The source's filters changed, reload them").
+- result: `{"items": [{"mangaId": "5521", "title": "Frieren", "thumbnailUrl": "https://…", "inLibrary": false}], "hasNextPage": true}`
+- Each result is stored like the app's Browse does (`networkToLocalManga`), so it has a `mangaId` the other methods accept. `thumbnailUrl` may be null.
+- Global search is the web calling `source.browse` (`mode: "search"`, `filters: null`) for each source, at most 4 at a time, and showing results per source as they arrive (pinned only, or all sources).
+- Errors: `not_found` (no such source), `source_error`.
+
+#### Browsed titles in the other methods
+- `manga.cover` also takes any `mangaId` from `source.browse` (the thumbnail through the source's client).
+- `manga.details` also takes them. For a title that isn't in the library and whose chapters were never fetched, the phone first fetches its details and chapters from the source, like opening it in the app (`source_error` on failure). The result gains `"inLibrary": true|false` and `"categoryIds": […]` (empty for the default category).
+- `chapter.pages`, `page.image` and `chapter.progress` accept chapters of browsed titles too, so a title can be read without adding it (as in the app).
+- `library.list` still lists library titles only.
+
+#### `manga.library`
+- params: `{"mangaId": "5521", "inLibrary": true, "categoryIds": ["3"]}` (`categoryIds` may be null)
+- Adding does what the app's "Add to library" does: `favorite = true`, date added now, the chapter fetch if it never happened, and categories: `categoryIds` when given (`[]` = default category), else the app's default category setting (its "always ask" means the default category). Removing sets `favorite = false` and leaves downloads alone.
+- result: `{"mangaId": "5521", "inLibrary": true, "categoryIds": ["3"]}`
+- Errors: `not_found` (no such title or category).
+
 ## 4. Phone behaviour summary
 
 - Setting: Friends → Me → "Library on the web", **on by default**. Off: delete the phone document, stop listening, refuse sessions.

@@ -96,7 +96,7 @@ object SocialNotifications {
             context.stringResource(MR.strings.push_friend_accepted, push.name)
         SocialPushMessage.ROOM_INVITE -> context.stringResource(MR.strings.push_room_invite_title, push.name) to
             context.stringResource(MR.strings.push_room_invite, push.title.orEmpty())
-        SocialPushMessage.MESSAGE -> push.name to (push.title ?: context.stringResource(MR.strings.push_message))
+        SocialPushMessage.MESSAGE -> push.name to messageText(context, push)
         SocialPushMessage.GROUP_MESSAGE ->
             (push.group?.let { "${push.name} · $it" } ?: push.name) to
                 (push.title ?: context.stringResource(MR.strings.push_message))
@@ -115,6 +115,16 @@ object SocialNotifications {
                 )
         else -> context.stringResource(MR.strings.push_join_request_title) to
             context.stringResource(MR.strings.push_join_request, push.name)
+    }
+
+    /** "Berti sent you One Piece · via MangaDex" for a title shared from a source; otherwise the server's preview. */
+    private fun messageText(context: Context, push: SocialPushMessage): String {
+        val title = push.sharedTitle()
+        val source = push.source
+        if (title != null && source != null) {
+            return context.stringResource(MR.strings.push_shared_title, push.name, title, source)
+        }
+        return push.title ?: context.stringResource(MR.strings.push_message)
     }
 
     /** The common shape: icon, tap target, category and the lock screen choice. */

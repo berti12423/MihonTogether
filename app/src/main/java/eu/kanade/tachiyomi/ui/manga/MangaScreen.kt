@@ -60,6 +60,8 @@ import mihon.feature.migration.config.MigrationConfigScreen
 import mihon.feature.migration.dialog.MigrateMangaDialog
 import mihon.feature.social.FriendsRoute
 import mihon.feature.social.FriendsScreen
+import mihon.feature.social.ShareWithFriendsHost
+import mihon.feature.social.ShareWithFriendsViewModel
 import mihon.feature.social.TitleFriendsSection
 import mihon.feature.social.TitleSocialViewModel
 import tachiyomi.core.common.util.system.logcat
@@ -91,6 +93,10 @@ class MangaScreen(
         val social = assistedMetroViewModel<TitleSocialViewModel, TitleSocialViewModel.Factory> {
             create(mangaId = mangaId)
         }
+        val share = assistedMetroViewModel<ShareWithFriendsViewModel, ShareWithFriendsViewModel.Factory> {
+            create(mangaId = mangaId)
+        }
+        val shareState by share.state.collectAsStateWithLifecycle()
 
         if (state is MangaViewModel.State.Loading) {
             LoadingScreen()
@@ -159,6 +165,7 @@ class MangaScreen(
             onSearch = { query, global -> scope.launch { performSearch(navigator, query, global) } },
             onCoverClicked = viewModel::showCoverDialog,
             onShareClicked = { shareManga(context, viewModel.manga, viewModel.source) }.takeIf { isHttpSource },
+            onShareWithFriendsClicked = share::open.takeIf { isHttpSource && shareState.available },
             onDownloadActionClicked = viewModel::runDownloadAction.takeIf { !successState.source.isLocalOrStub() },
             onEditCategoryClicked = viewModel::showChangeCategoryDialog.takeIf { successState.manga.favorite },
             onEditFetchIntervalClicked = viewModel::showSetFetchIntervalDialog.takeIf {
@@ -186,6 +193,8 @@ class MangaScreen(
                 }
             },
         )
+
+        ShareWithFriendsHost(share, viewModel.snackbarHostState)
 
         var showScanlatorsDialog by remember { mutableStateOf(false) }
 

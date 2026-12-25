@@ -2,6 +2,14 @@
 
 The first section is what the app shows in its update screen (through `apk.json` on the website). Newest first; write for readers, not developers.
 
+## December 25, 2026: Search your sources on the website, share titles with friends
+
+- This one installs normally over your current app.
+- **Search from the website:** in My library on the website, Browse lists the sources on your phone. Search one source (with Popular, Latest and its own filters) or all of them at once, open any result and read it right there.
+- **Add to your library from the website:** "Add to library" lets you pick categories, and the title is saved on your phone. You can change its categories or remove it the same way.
+- **Share with friends:** on a title's page, the menu has "Share with friends". Pick one or more friends, add a note if you like, and send. They see "Berti sent you One Piece · via MangaDex", so they know which source you read it on.
+- Website search needs this update on your phone.
+
 ## November 21, 2026: fixes "Daily limit reached" in My library
 
 - This one installs normally over your current app.

@@ -807,12 +807,22 @@ test('messages can recommend a title: validated content, optional text, a previe
   await send({ text: 'read this!', content: content(2) });
   assert.equal(f.store.docs.get('chatIndex/bob/chats/alice').lastText, '📖 Title 2 · read this!');
   assert.equal(f.pushes.at(-1).data.title, '📖 Title 2 · read this!');
+  assert.equal(Object.hasOwn(f.pushes.at(-1).data, 'source'), false); // no source in the content: none in the push
   await rejects(f.call('socialMessage', 'alice', { operationId: op(), action: 'read', otherUid: 'bob', text: null, content: content() }), 'invalid-argument');
   // Groups too.
   const { groupId } = await f.call('socialGroupChat', 'alice', gc('create', { name: 'Recs', uids: ['bob'] }));
   await f.call('socialGroupChat', 'alice', gc('send', { groupId, content: content(3) }));
   assert.equal(f.store.docs.get(`groupIndex/bob/groups/${groupId}`).lastText, '📖 Title 3');
   await rejects(f.call('socialGroupChat', 'alice', gc('rename', { groupId, name: 'x', content: content(3) })), 'invalid-argument');
+});
+test('a shared title push carries the source name, only when the content has a source (2026-12-25)', async () => {
+  const f = await fixture(); await befriend(f);
+  const source = { id: '2499283573021220255', name: 'MangaDex', lang: 'en', pkg: 'eu.kanade.tachiyomi.extension.all.mangadex', url: '/title/abc' };
+  await f.call('socialMessage', 'alice', { operationId: op(), action: 'send', otherUid: 'bob', text: null, content: { ...content(1), source } });
+  assert.deepEqual(f.pushes.at(-1), { to: 'bob', kind: 'message', data: { name: 'alice', title: '📖 Title 1', uid: 'alice', source: 'MangaDex' } });
+  f.advance(2_000);
+  await f.call('socialMessage', 'alice', { operationId: op(), action: 'send', otherUid: 'bob', text: 'hi' });
+  assert.deepEqual(f.pushes.at(-1), { to: 'bob', kind: 'message', data: { name: 'alice', title: 'hi', uid: 'alice' } });
 });
 test('shared entries may flag an uploaded cover thumbnail (true only)', async () => {
   const f = await fixture(); await share(f, { library: 'friends' });

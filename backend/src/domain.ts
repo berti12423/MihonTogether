@@ -1095,7 +1095,10 @@ export class SocialService {
       const last = { schemaVersion: 1, chatId, lastText: preview, lastSenderUid: actor, updatedAt: now, expiresAt };
       tx.set(minePath, { ...last, otherUid: other, unread: 0 });
       tx.set(theirsPath, { ...last, otherUid: actor, unread: Number(theirs?.unread ?? 0) + 1 });
-      notify({ to: other, kind: "message", data: { name: String(profile?.displayName ?? ""), title: preview, uid: actor } });
+      // A shared title from a source: its name, so the phone can say "… · via MangaDex" (2026-12-25, optional).
+      const source = (content?.source as Data | undefined)?.name;
+      notify({ to: other, kind: "message", data: { name: String(profile?.displayName ?? ""), title: preview, uid: actor,
+        ...(typeof source === "string" ? { source } : {}) } });
       return { chatId, seq, createdAt: now };
     });
   }

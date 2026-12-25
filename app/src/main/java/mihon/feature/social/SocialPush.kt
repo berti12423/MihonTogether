@@ -28,6 +28,8 @@ data class SocialPushMessage(
     val groupId: String? = null,
     /** Who it's from: the sender, requester or host (validated Firebase uid). */
     val uid: String? = null,
+    /** A shared title's source name ("MangaDex"), on private messages that share a title from a source. */
+    val source: String? = null,
 ) {
     companion object {
         const val FRIEND_REQUEST = "friend_request"
@@ -68,9 +70,16 @@ data class SocialPushMessage(
                 group = data["group"]?.trim()?.take(40)?.takeIf { it.isNotEmpty() },
                 groupId = FriendsRoute.validId(data["groupId"]),
                 uid = FriendsRoute.validUid(data["uid"]),
+                source = data["source"]?.trim()?.take(80)?.takeIf { it.isNotEmpty() },
             )
         }
     }
+
+    /**
+     * The shared title for "{name} sent you {title} · via {source}": the server's preview ("📖 {title}", plus
+     * " · {note}") without the book mark. Null unless a private message carries a [source].
+     */
+    fun sharedTitle(): String? = title?.takeIf { kind == MESSAGE && source != null }?.removePrefix("📖")?.trim()
 
     /** Stable per subject, so a repeated invite or the next message replaces the old notification. */
     fun notificationId(): Int {

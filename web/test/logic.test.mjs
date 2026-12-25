@@ -313,3 +313,9 @@ test("recent activity collapses repeats of a title into one entry, newest first"
   assert.equal(groups[0].chapters, 2); assert.equal(groups[0].lastChapter, "Chapter 41"); assert.equal(groups[0].favorited, true);
   assert.equal(groups[1].chapters, 1); assert.equal(groups[1].favorited, false);
 });
+
+test("a shared title card names its source as 'via …', nothing without one", () => {
+  assert.equal(logic.viaSource("MangaDex"), "via MangaDex");
+  assert.equal(logic.viaSource("  "), null);
+  assert.equal(logic.viaSource(null), null);
+});

@@ -1,8 +1,10 @@
 // "My library" pages: /my-library (phone, connection, cover grid), /my-library/:mangaId (details and chapters),
-// /my-library/:mangaId/:chapterId (reader). One connection to the phone is kept across these pages.
+// /my-library/:mangaId/:chapterId (reader), and Browse (/my-library/browse[/:sourceId], in browse-views.ts).
+// One connection to the phone is kept across these pages.
 // The section draws itself (it changes with the connection, not with the rest of the site's state); main.ts just
 // places [myLibraryPage]'s element and tells it about sign-in changes.
 import { h, replace } from "../dom";
+import { backLink, BROWSED_COVER, BrowseContext, browseView, libraryControl, resetBrowse, sourceView } from "./browse-views";
 import { ConnectError, firestoreSignaling, Phone, PhoneLink, relayIceServers, Signaling, watchPhones } from "./connection";
 import {
   BinaryResult, Chapter, chapterLabel, continueChapter, coverKey, filterLibrary, initialLayout, keepWindow, LibraryList,
@@ -194,6 +196,7 @@ function disconnect(redrawAfter = true): void {
 
 function dropConnectionData(): void {
   view?.stop(); view = null;
+  resetBrowse();
   session.library = null; session.libraryError = null; session.libraryStale = false;
   session.details.clear();
   for (const cover of session.covers.values()) cover.then((url) => url && URL.revokeObjectURL(url), () => undefined);
@@ -263,6 +266,21 @@ function details(mangaId: string): Promise<MangaDetails> {
   return entry;
 }
 
+/** What the Browse pages use from this connection. */
+const browseContext: BrowseContext = {
+  navigate: (path) => host.navigate(path),
+  link: (path, label) => host.link(path, label),
+  request, requestBinary, cover, blobUrl,
+  hello: () => session.link?.hello ?? null,
+  categories: () => session.library?.categories ?? null,
+  libraryChanged: (change, wasInLibrary) => {
+    session.libraryStale = true;
+    // The bar's title count follows without asking the phone again.
+    const hello = session.link?.hello;
+    if (hello && change.inLibrary !== wasInLibrary) { hello.librarySize = Math.max(0, hello.librarySize + (change.inLibrary ? 1 : -1)); drawBar(); }
+  },
+};
+
 // ---------- drawing ----------
 
 function draw(path: string): void {
@@ -273,12 +291,14 @@ function draw(path: string): void {
   const connected = (session.status === "connected" || session.status === "reconnecting") && session.keeper;
   const key = !connected ? `none|${session.status}`
     : route.view === "list" ? `list|${session.library ? "ready" : session.libraryError ?? "loading"}`
-    : route.view === "manga" ? `manga|${route.mangaId}` : `reader|${route.chapterId}`;
+    : route.view === "manga" ? `manga|${route.mangaId}` : route.view === "reader" ? `reader|${route.chapterId}`
+    : route.view === "browse" ? "browse" : `source|${route.sourceId}`;
   if (view?.key === key) return;
   view?.stop();
   view = null;
   if (!connected) { replace(content, intro()); return; }
-  const built = route.view === "list" ? listView() : route.view === "manga" ? mangaView(route.mangaId) : readerView(route);
+  const built = route.view === "list" ? listView() : route.view === "manga" ? mangaView(route.mangaId) : route.view === "reader" ? readerView(route)
+    : route.view === "browse" ? browseView(browseContext) : sourceView(browseContext, route.sourceId);
   view = { key, ...built };
   replace(content, built.element);
 }
@@ -423,7 +443,9 @@ function listView(): { element: HTMLElement; stop: () => void } {
   search.addEventListener("input", () => { session.search = search.value; drawGrid(); });
   drawGrid();
   const element = h("div", {},
-    h("div", { class: "row between" }, h("h2", {}, "My library"), h("button", { class: "secondary", onclick: () => loadLibrary() }, "Refresh")),
+    h("div", { class: "row between" }, h("h2", {}, "My library"),
+      h("span", {}, h("button", { onclick: () => host.navigate("/my-library/browse") }, "Browse sources"),
+        h("button", { class: "secondary", onclick: () => loadLibrary() }, "Refresh"))),
     tabs, h("div", { class: "row" }, search, counter), empty, grid,
     h("p", { class: "muted small" }, "Reading raw Japanese, Korean or Chinese pages? ", host.link("/translator", "Translate them on this PC"), "."));
   return { element, stop: () => observer.disconnect() };
@@ -438,13 +460,13 @@ const STATUS: Record<string, string> = {
 const CHAPTER_PAGE = 200;
 
 function mangaView(mangaId: string): { element: HTMLElement; stop: () => void } {
-  const element = h("div", {}, host.link("/my-library", "← My library"), h("p", { class: "muted" }, "Loading…"));
+  const element = h("div", {}, backLink(browseContext, mangaId), h("p", { class: "muted" }, "Loading…"));
   let alive = true;
   details(mangaId).then((manga) => {
     if (!alive) return;
     const listed = session.library?.manga.find((m) => m.mangaId === mangaId);
     const coverBox = h("div", { class: "wl-cover" }, h("div", { class: "cover empty" }));
-    cover({ mangaId, coverVersion: listed?.coverVersion ?? "?" }).then((url) => { if (url && alive) replace(coverBox, h("img", { class: "cover", src: url, alt: "" })); });
+    cover({ mangaId, coverVersion: listed?.coverVersion ?? BROWSED_COVER }).then((url) => { if (url && alive) replace(coverBox, h("img", { class: "cover", src: url, alt: "" })); });
     const next = continueChapter(manga.chapters);
     const ordered = manga.chapters;
     const first = ordered[ordered.length - 1];
@@ -462,7 +484,7 @@ function mangaView(mangaId: string): { element: HTMLElement; stop: () => void } 
     const url = manga.url && /^https?:\/\//i.test(manga.url) ? manga.url : null;
     const meta = [manga.author, manga.artist && manga.artist !== manga.author ? manga.artist : null].filter(Boolean).join(", ");
     replace(element,
-      host.link("/my-library", "← My library"),
+      backLink(browseContext, mangaId),
       h("section", { class: "card wl-head" }, coverBox,
         h("div", { class: "grow" },
           h("h2", {}, manga.title),
@@ -470,13 +492,14 @@ function mangaView(mangaId: string): { element: HTMLElement; stop: () => void } 
           h("p", { class: "muted small" }, [STATUS[manga.status] ?? "", manga.sourceName].filter(Boolean).join(" • ")),
           manga.genres.length ? h("div", { class: "badges" }, ...manga.genres.slice(0, 12).map((g) => h("span", { class: "chip wl-genre" }, g))) : null,
           resume ? h("button", { onclick: () => host.navigate(`/my-library/${mangaId}/${resume.chapterId}`) }, resumeLabel) : null,
+          libraryControl(browseContext, manga),
           url ? h("p", { class: "small" }, h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, "Open on the source's website")) : null)),
       manga.description ? h("section", { class: "card" }, h("details", {}, h("summary", {}, "Description"), h("p", { class: "review-text" }, manga.description))) : null,
       h("section", { class: "card" }, h("h3", {}, `${ordered.length} ${ordered.length === 1 ? "chapter" : "chapters"}`),
         ordered.length ? rows : h("p", { class: "muted" }, "No chapters on the phone yet. Refresh the title in the app."), more));
   }, (error) => {
     if (!alive) return;
-    replace(element, host.link("/my-library", "← My library"), h("p", { class: "error", role: "status" }, requestErrorText(error)),
+    replace(element, backLink(browseContext, mangaId), h("p", { class: "error", role: "status" }, requestErrorText(error)),
       h("button", { onclick: () => { if (view?.key === `manga|${mangaId}`) { view.stop(); view = null; } redraw(); } }, "Try again"));
   });
   return { element, stop: () => { alive = false; } };

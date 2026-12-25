@@ -4,7 +4,7 @@ import * as api from "./api";
 import * as social from "./api-social";
 import { coverImage } from "./covers";
 import { h, replace } from "./dom";
-import { isReactionEmoji, QUICK_REACTIONS, reactionChips, relativeTime, visibleQuote, withoutBlocked } from "./logic";
+import { isReactionEmoji, QUICK_REACTIONS, reactionChips, relativeTime, viaSource, visibleQuote, withoutBlocked } from "./logic";
 
 /** What these pages read from the session state. */
 export interface MessagesState {
@@ -34,12 +34,18 @@ export interface MessagesContext {
 let ctx: MessagesContext;
 export function initMessages(context: MessagesContext): void { ctx = context; }
 
-/** A recommended title in a message: cover and name (open it in the app to read). */
+/** "via MangaDex" under a shared title; nothing without a source. */
+function viaLine(source: string | null): HTMLElement | null {
+  const line = viaSource(source);
+  return line ? h("div", { class: "muted small" }, line) : null;
+}
+
+/** A recommended title in a message: cover, name and source (open it in the app to read). */
 function titleCard(content: social.SharedTitle | null): HTMLElement | null {
   if (!content) return null;
   return h("div", { class: "title-card" }, coverImage(content.title, content.coverUrl),
     h("div", {}, h("div", { class: "muted small" }, "Recommended"), h("strong", {}, content.title),
-      content.source ? h("div", { class: "muted small" }, content.source) : null));
+      viaLine(content.source)));
 }
 
 /** New group: a name and some friends. */

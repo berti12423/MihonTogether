@@ -1,5 +1,6 @@
 package mihon.feature.weblibrary
 
+import eu.kanade.tachiyomi.source.model.FilterList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -99,6 +100,18 @@ object WebLibraryWire {
         4, 5 -> "webtoon"
         else -> "ltr"
     }
+
+    /**
+     * The order of Browse → Sources: pinned sources first (by name), then by language with sources without one
+     * last, then by name.
+     */
+    fun sortSources(sources: List<WebSource>): List<WebSource> = sources.sortedWith(
+        compareBy<WebSource> { !it.pinned }
+            .thenBy { if (it.pinned) "" else it.lang.ifEmpty { NO_LANGUAGE_LAST } }
+            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name },
+    )
+
+    private const val NO_LANGUAGE_LAST = "\uFFFF"
 }
 
 data class WebCategory(val id: Long, val name: String, val order: Long)
@@ -145,7 +158,79 @@ data class WebMangaDetails(
     val readingMode: String,
     /** Newest first (the source's order). */
     val chapters: List<WebChapter>,
+    val inLibrary: Boolean,
+    /** As stored: the default category is 0 (the protocol leaves it out). */
+    val categoryIds: List<Long>,
 )
+
+/** A catalogue source as Browse → Sources shows it. */
+data class WebSource(
+    val id: Long,
+    val name: String,
+    val lang: String,
+    val supportsLatest: Boolean,
+    val pinned: Boolean,
+)
+
+enum class WebBrowseMode(val wire: String) {
+    POPULAR("popular"),
+    LATEST("latest"),
+    SEARCH("search"),
+}
+
+data class WebBrowseItem(val id: Long, val title: String, val thumbnailUrl: String?, val inLibrary: Boolean)
+
+data class WebBrowsePage(val items: List<WebBrowseItem>, val hasNextPage: Boolean)
+
+/** A title's library membership after `manga.library`; the default category is 0 (the protocol leaves it out). */
+data class WebLibraryMembership(val mangaId: Long, val inLibrary: Boolean, val categoryIds: List<Long>)
+
+/** What to fetch from the source before showing a title (as the app's manga screen decides on opening it). */
+data class WebFetchPlan(val details: Boolean, val chapters: Boolean)
+
+/** [categories] null = leave the title's categories as they are. */
+data class WebAddChange(val addFavorite: Boolean, val categories: List<Long>?)
+
+/** The app's own decisions for browsed titles, kept pure so they are unit-tested. */
+object WebLibraryRules {
+    /**
+     * The categories "Add to library" puts a title in: [requested] when given (empty or "0" = the default category,
+     * unknown ids are not_found), else the app's default category setting; "always ask" (-1), "Default" (0) and a
+     * deleted category all mean the default category. [userCategories] leaves the system category out.
+     */
+    fun categoriesForAdd(requested: List<Long>?, userCategories: Set<Long>, defaultCategory: Int): List<Long> {
+        if (requested == null) return listOfNotNull(defaultCategory.toLong().takeIf { it in userCategories })
+        val ids = requested.filter { it != 0L }.distinct()
+        ids.firstOrNull { it !in userCategories }?.let { unknown ->
+            throw WebLibraryException(WebLibraryException.NOT_FOUND, "No category $unknown")
+        }
+        return ids
+    }
+
+    /**
+     * What `manga.library` with `inLibrary: true` does to a title. Newly added: favorite now, [categoriesForAdd].
+     * Already in the library ("Edit categories"): favorite and date added stay; given categories replace the title's
+     * (`[]` = the default category), null leaves them as they are.
+     */
+    fun addChange(
+        inLibrary: Boolean,
+        requested: List<Long>?,
+        userCategories: Set<Long>,
+        defaultCategory: Int,
+    ): WebAddChange = if (inLibrary) {
+        WebAddChange(addFavorite = false, categories = requested?.let { categoriesForAdd(it, userCategories, 0) })
+    } else {
+        WebAddChange(addFavorite = true, categories = categoriesForAdd(requested, userCategories, defaultCategory))
+    }
+
+    /** Details when never fetched, chapters when there are none; null when nothing is missing. */
+    fun fetchPlan(initialized: Boolean, chapterCount: Int): WebFetchPlan? =
+        WebFetchPlan(details = !initialized, chapters = chapterCount == 0).takeIf { it.details || it.chapters }
+
+    /** `manga.details` fetches browsed titles only; library titles are refreshed by the app's own updates. */
+    fun detailsFetchPlan(inLibrary: Boolean, initialized: Boolean, chapterCount: Int): WebFetchPlan? =
+        if (inLibrary) null else fetchPlan(initialized, chapterCount)
+}
 
 /** A chapter opened for this connection: from disk when downloaded, otherwise its page list from the source. */
 interface WebOpenedChapter {
@@ -172,16 +257,21 @@ class WebLibraryException(val code: String, message: String) : Exception(message
     }
 }
 
-/** The phone's library, as the protocol reads and updates it. */
+/**
+ * The phone's library and sources, as the protocol reads and updates them. Titles are any the app has stored (the
+ * library or browsed through `source.browse`); `library()` and `librarySize()` are the library only.
+ */
 interface WebLibraryBackend {
     suspend fun librarySize(): Int
     suspend fun library(): WebLibrary
 
-    /** JPEG no wider than [maxWidth], or null when there's no cover. */
+    /** JPEG no wider than [maxWidth], or null when there's no cover (or no such title). */
     suspend fun cover(mangaId: Long, maxWidth: Int): ByteArray?
+
+    /** Null when there's no such title. A browsed title is fetched from the source first when needed. */
     suspend fun details(mangaId: Long): WebMangaDetails?
 
-    /** Null when the chapter isn't in the library. */
+    /** Null when there's no such chapter. */
     suspend fun openChapter(chapterId: Long): WebOpenedChapter?
     suspend fun progressTarget(chapterId: Long): WebProgressTarget?
 
@@ -190,6 +280,33 @@ interface WebLibraryBackend {
 
     /** The chapter was just finished: count it like the reader does (stats, XP, the activity feed). */
     suspend fun chapterFinished(chapterId: Long, pageCount: Int?)
+
+    /** The sources Browse → Sources lists (no local source, no hidden ones), in any order; the protocol sorts. */
+    suspend fun sources(): List<WebSource>
+
+    /** An installed catalogue source other than the local one, or null. */
+    suspend fun source(sourceId: Long): WebSource?
+
+    /** PNG of the source's extension icon, at most 96 px wide, or null. */
+    suspend fun sourceIcon(sourceId: Long): ByteArray?
+
+    /** A fresh `getFilterList()` of the source, or null when there's no such source. */
+    suspend fun filterList(sourceId: Long): FilterList?
+
+    /**
+     * Page [page] (from 1) of the source, each title stored like the app's Browse does. [query] is empty unless
+     * [mode] is search; [filters] null means the source's defaults. Throws source_error.
+     */
+    suspend fun browse(
+        sourceId: Long,
+        mode: WebBrowseMode,
+        query: String,
+        page: Int,
+        filters: FilterList?,
+    ): WebBrowsePage
+
+    /** Adds or removes the title like the app's "Add to library"; null when there's no such title. */
+    suspend fun setInLibrary(mangaId: Long, inLibrary: Boolean, categoryIds: List<Long>?): WebLibraryMembership?
 }
 
 /** Outgoing frames. Implementations apply flow control (suspend while the channel's buffer is full). */
@@ -281,6 +398,11 @@ class WebLibrarySession(
                 "chapter.pages" -> send(id, result(chapterPages(params)))
                 "page.image" -> pageImage(id, params)
                 "chapter.progress" -> send(id, result(progress(params)))
+                "sources.list" -> send(id, result(sourcesList()))
+                "source.icon" -> sourceIcon(id, params)
+                "source.filters" -> send(id, result(sourceFilters(params)))
+                "source.browse" -> send(id, result(browse(params)))
+                "manga.library" -> send(id, result(setInLibrary(params)))
                 else -> throw WebLibraryException(WebLibraryException.BAD_REQUEST, "Unknown method $method")
             }
         } catch (error: CancellationException) {
@@ -297,6 +419,7 @@ class WebLibrarySession(
         put("deviceName", info.deviceName)
         put("appBuild", info.appBuild)
         put("librarySize", backend.librarySize())
+        put("features", strings(listOf(FEATURE_BROWSE)))
     }
 
     private suspend fun libraryList(): JsonObject {
@@ -333,7 +456,7 @@ class WebLibrarySession(
                                 put("sourceName", manga.sourceName)
                                 put("unread", manga.unread)
                                 put("downloaded", manga.downloaded)
-                                put("categoryIds", strings(manga.categoryIds.filter { it != 0L }.map(Long::toString)))
+                                put("categoryIds", categoryIds(manga.categoryIds))
                                 put("coverVersion", manga.coverVersion.toString())
                                 put("lastRead", manga.lastRead)
                                 put("dateAdded", manga.dateAdded)
@@ -358,7 +481,7 @@ class WebLibrarySession(
     private suspend fun details(params: JsonObject): JsonObject {
         val mangaId = params.id("mangaId")
         val details = backend.details(mangaId)
-            ?: throw WebLibraryException(WebLibraryException.NOT_FOUND, "Manga $mangaId isn't in the library")
+            ?: throw WebLibraryException(WebLibraryException.NOT_FOUND, "No manga $mangaId")
         return buildJsonObject {
             put("mangaId", details.id.toString())
             put("title", details.title)
@@ -370,6 +493,8 @@ class WebLibrarySession(
             put("sourceName", details.sourceName)
             put("url", details.url)
             put("readingMode", details.readingMode)
+            put("inLibrary", details.inLibrary)
+            put("categoryIds", categoryIds(details.categoryIds))
             put(
                 "chapters",
                 buildJsonArray {
@@ -427,6 +552,114 @@ class WebLibrarySession(
             if (read && !target.read) backend.chapterFinished(chapterId, openedPageCount(chapterId))
         }
         return buildJsonObject { put("ok", true) }
+    }
+
+    private suspend fun sourcesList(): JsonObject = buildJsonObject {
+        put(
+            "sources",
+            buildJsonArray {
+                WebLibraryWire.sortSources(backend.sources()).forEach { source ->
+                    add(
+                        buildJsonObject {
+                            put("sourceId", source.id.toString())
+                            put("name", source.name)
+                            put("lang", source.lang)
+                            put("supportsLatest", source.supportsLatest)
+                            put("pinned", source.pinned)
+                        },
+                    )
+                }
+            },
+        )
+    }
+
+    private suspend fun sourceIcon(id: Long, params: JsonObject) {
+        val sourceId = params.id("sourceId")
+        val bytes = backend.sourceIcon(sourceId)
+            ?.takeIf { it.isNotEmpty() }
+            ?: throw WebLibraryException(WebLibraryException.NOT_FOUND, "No icon for $sourceId")
+        sendBinary(id, bytes)
+    }
+
+    private suspend fun sourceFilters(params: JsonObject): JsonObject {
+        val sourceId = params.id("sourceId")
+        val filters = backend.filterList(sourceId) ?: throw noSource(sourceId)
+        return buildJsonObject { put("filters", WebLibraryFilters.toJson(filters)) }
+    }
+
+    private suspend fun browse(params: JsonObject): JsonObject {
+        val sourceId = params.id("sourceId")
+        val modeName = (params["mode"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val mode = WebBrowseMode.entries.firstOrNull { it.wire == modeName }
+            ?: throw WebLibraryException(WebLibraryException.BAD_REQUEST, "Unknown mode $modeName")
+        val page = when (val value = params["page"]) {
+            null, JsonNull -> 1
+            else -> value.jsonInt()?.takeIf { it >= 1 }
+                ?: throw WebLibraryException(WebLibraryException.BAD_REQUEST, "Pages start at 1")
+        }
+        val query = when (val value = params["query"]) {
+            null, JsonNull -> ""
+            else -> (value as? JsonPrimitive)?.takeIf { it.isString }?.content
+                ?: throw WebLibraryException(WebLibraryException.BAD_REQUEST, "The query must be text")
+        }
+        val filterStates = when (val value = params["filters"]) {
+            null, JsonNull -> null
+            is JsonArray -> value
+            else -> throw WebLibraryException(WebLibraryException.BAD_REQUEST, "Filters must be a list or null")
+        }
+        val source = backend.source(sourceId) ?: throw noSource(sourceId)
+        if (mode == WebBrowseMode.LATEST && !source.supportsLatest) {
+            throw WebLibraryException(WebLibraryException.BAD_REQUEST, "${source.name} has no latest list")
+        }
+        val search = mode == WebBrowseMode.SEARCH
+        val filters = if (search && filterStates != null) {
+            val fresh = backend.filterList(sourceId) ?: throw noSource(sourceId)
+            WebLibraryFilters.apply(fresh, filterStates)
+            fresh
+        } else {
+            null
+        }
+        val result = backend.browse(sourceId, mode, if (search) query else "", page, filters)
+        return buildJsonObject {
+            put(
+                "items",
+                buildJsonArray {
+                    result.items.forEach { item ->
+                        add(
+                            buildJsonObject {
+                                put("mangaId", item.id.toString())
+                                put("title", item.title)
+                                put("thumbnailUrl", item.thumbnailUrl)
+                                put("inLibrary", item.inLibrary)
+                            },
+                        )
+                    }
+                },
+            )
+            put("hasNextPage", result.hasNextPage)
+        }
+    }
+
+    private suspend fun setInLibrary(params: JsonObject): JsonObject {
+        val mangaId = params.id("mangaId")
+        val inLibrary = (params["inLibrary"] as? JsonPrimitive)?.takeIf { !it.isString && it !is JsonNull }
+            ?.booleanOrNull
+            ?: throw WebLibraryException(WebLibraryException.BAD_REQUEST, "Missing inLibrary")
+        val requested = when (val value = params["categoryIds"]) {
+            null, JsonNull -> null
+            is JsonArray -> value.map { element ->
+                (element as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull?.toLongOrNull()
+                    ?: throw WebLibraryException(WebLibraryException.BAD_REQUEST, "Category ids are strings")
+            }
+            else -> throw WebLibraryException(WebLibraryException.BAD_REQUEST, "categoryIds must be a list or null")
+        }
+        val state = backend.setInLibrary(mangaId, inLibrary, requested)
+            ?: throw WebLibraryException(WebLibraryException.NOT_FOUND, "No manga $mangaId")
+        return buildJsonObject {
+            put("mangaId", state.mangaId.toString())
+            put("inLibrary", state.inLibrary)
+            put("categoryIds", categoryIds(state.categoryIds))
+        }
     }
 
     private suspend fun sendBinary(id: Long, bytes: ByteArray) {
@@ -521,8 +754,14 @@ class WebLibrarySession(
     private companion object {
         const val MAX_OPEN = 3
         const val MAX_ID = 0xFFFF_FFFFL
+        const val FEATURE_BROWSE = "browse"
 
         fun result(value: JsonObject) = JsonObject(mapOf("result" to value))
+
+        fun noSource(sourceId: Long) = WebLibraryException(WebLibraryException.NOT_FOUND, "No source $sourceId")
+
+        /** Stored category ids on the wire: strings, without the default category 0. */
+        fun categoryIds(ids: List<Long>) = strings(ids.filter { it != 0L }.map(Long::toString))
 
         fun error(code: String, message: String) = JsonObject(
             mapOf(

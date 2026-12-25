@@ -5,7 +5,8 @@ import { ICE_SERVERS, Signaling, waitForGathering } from "./connection";
 import { FakePhone, FakeImage } from "./fake-phone";
 
 /** A page or cover drawn on a canvas, so chunking is exercised with real, multi-chunk images. */
-export async function drawImage(kind: "cover" | "page", key: string, index: number): Promise<FakeImage> {
+export async function drawImage(kind: "cover" | "page" | "icon", key: string, index: number): Promise<FakeImage> {
+  if (kind === "icon") return drawIcon(key, index);
   const [width, height] = kind === "cover" ? [300, 450] : [900, 1300];
   const canvas = new OffscreenCanvas(width, height);
   const g = canvas.getContext("2d")!;
@@ -24,6 +25,23 @@ export async function drawImage(kind: "cover" | "page", key: string, index: numb
   if (kind === "page") { g.font = "40px system-ui, sans-serif"; g.fillText(`chapter ${key}`, width / 2, height / 2 + 80); }
   const blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.9 });
   return { contentType: "image/jpeg", bytes: new Uint8Array(await blob.arrayBuffer()) };
+}
+
+/** A source icon: a coloured rounded square with the source's initials (PNG, 96 px). */
+async function drawIcon(name: string, index: number): Promise<FakeImage> {
+  const canvas = new OffscreenCanvas(96, 96);
+  const g = canvas.getContext("2d")!;
+  g.fillStyle = `hsl(${(index * 83 + 200) % 360} 55% 45%)`;
+  g.beginPath();
+  g.roundRect(0, 0, 96, 96, 20);
+  g.fill();
+  g.fillStyle = "#fff";
+  g.font = "700 40px system-ui, sans-serif";
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillText(name.split(" ").map((word) => word[0]).join("").slice(0, 2), 48, 50);
+  const blob = await canvas.convertToBlob({ type: "image/png" });
+  return { contentType: "image/png", bytes: new Uint8Array(await blob.arrayBuffer()) };
 }
 
 /** Signaling that answers with an in-page fake phone. */

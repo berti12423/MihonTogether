@@ -1063,7 +1063,7 @@ class FriendsViewModel(
 
     fun sendMessage(text: String, content: SocialContent? = null, replyTo: Long? = null) {
         val chat = mutableState.value.chat ?: return
-        val body = text.replace('\n', ' ').trim().take(500).ifEmpty { null }
+        val body = TitleShare.note(text)
         if (body == null && content == null) return
         viewModelScope.launch {
             setChat(chat.otherUid) { it.copy(sending = true, failed = false) }
@@ -1138,7 +1138,7 @@ class FriendsViewModel(
 
     fun sendGroupMessage(text: String, content: SocialContent? = null, replyTo: Long? = null) {
         val group = mutableState.value.group ?: return
-        val body = text.replace('\n', ' ').trim().take(500).ifEmpty { null }
+        val body = TitleShare.note(text)
         if (body == null && content == null) return
         viewModelScope.launch {
             setGroup(group.groupId) { it.copy(sending = true, failed = false) }
@@ -1659,15 +1659,13 @@ class FriendsViewModel(
             is FriendsIntent.React -> react(intent.seq, intent.emoji)
             is FriendsIntent.ShareCovers -> setShareCovers(intent.on)
             is FriendsIntent.Recommend -> {
-                // Add the public cover link, as for shared libraries (when "Share covers" is on).
+                // Same builder as "Share with friends": the public cover link when "Share covers" is on.
                 val manga = localManga.firstOrNull {
                     SocialIdentity.content(it)?.contentKey == intent.content.contentKey
                 }
-                val content = if (shareCoversPreference.get() && manga != null) {
-                    intent.content.copy(coverUrl = SocialIdentity.publicCover(manga.thumbnailUrl))
-                } else {
-                    intent.content
-                }
+                val content = manga?.let {
+                    TitleShare.content(intent.content, it.thumbnailUrl, shareCoversPreference.get(), source = null)
+                } ?: intent.content
                 if (mutableState.value.group != null) sendGroupMessage("", content) else sendMessage("", content)
             }
             is FriendsIntent.OpenGroup -> openGroup(intent.groupId)

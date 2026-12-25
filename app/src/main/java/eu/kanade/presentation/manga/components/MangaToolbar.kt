@@ -32,6 +32,7 @@ fun MangaToolbar(
     navigateUp: () -> Unit,
     onClickFilter: () -> Unit,
     onClickShare: (() -> Unit)?,
+    onClickShareWithFriends: (() -> Unit)?,
     onClickDownload: ((DownloadAction) -> Unit)?,
     onClickEditCategory: (() -> Unit)?,
     onClickRefresh: () -> Unit,
@@ -137,6 +138,14 @@ fun MangaToolbar(
                             AppBar.OverflowAction(
                                 title = stringResource(MR.strings.action_share),
                                 onClick = onClickShare,
+                            ),
+                        )
+                    }
+                    if (onClickShareWithFriends != null) {
+                        add(
+                            AppBar.OverflowAction(
+                                title = stringResource(MR.strings.social_share_with_friends),
+                                onClick = onClickShareWithFriends,
                             ),
                         )
                     }

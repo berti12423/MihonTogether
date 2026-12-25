@@ -1,5 +1,7 @@
 package mihon.feature.weblibrary
 
+import eu.kanade.tachiyomi.source.model.Filter
+import eu.kanade.tachiyomi.source.model.FilterList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -50,6 +52,37 @@ class WebLibraryProtocolTest {
         val finished = mutableListOf<Pair<Long, Int?>>()
         var cover: ByteArray? = null
         var opened = 0
+        val sources = mutableListOf<WebSource>()
+        var icon: ByteArray? = null
+        val filterLists = mutableMapOf<Long, () -> FilterList>()
+        var page = WebBrowsePage(emptyList(), hasNextPage = false)
+        val browsed = mutableListOf<BrowseCall>()
+        val titles = mutableMapOf<Long, WebLibraryMembership>()
+        val libraryCalls = mutableListOf<Triple<Long, Boolean, List<Long>?>>()
+
+        override suspend fun sources() = sources
+        override suspend fun source(sourceId: Long) = sources.firstOrNull { it.id == sourceId }
+        override suspend fun sourceIcon(sourceId: Long) = icon
+        override suspend fun filterList(sourceId: Long) = filterLists[sourceId]?.invoke()
+        override suspend fun browse(
+            sourceId: Long,
+            mode: WebBrowseMode,
+            query: String,
+            page: Int,
+            filters: FilterList?,
+        ): WebBrowsePage {
+            browsed += BrowseCall(sourceId, mode, query, page, filters)
+            return this.page
+        }
+        override suspend fun setInLibrary(
+            mangaId: Long,
+            inLibrary: Boolean,
+            categoryIds: List<Long>?,
+        ): WebLibraryMembership? {
+            libraryCalls += Triple(mangaId, inLibrary, categoryIds)
+            val title = titles[mangaId] ?: return null
+            return title.copy(inLibrary = inLibrary, categoryIds = categoryIds ?: title.categoryIds)
+        }
 
         override suspend fun librarySize() = library.manga.size
         override suspend fun library() = library
@@ -68,6 +101,17 @@ class WebLibraryProtocolTest {
             finished += chapterId to pageCount
         }
     }
+
+    private data class BrowseCall(
+        val sourceId: Long,
+        val mode: WebBrowseMode,
+        val query: String,
+        val page: Int,
+        val filters: FilterList?,
+    )
+
+    private class CheckBox(name: String) : Filter.CheckBox(name)
+    private class Select(name: String) : Filter.Select<String>(name, arrayOf("Any", "Done"))
 
     private class FakeSink : WebLibrarySink {
         val texts = mutableListOf<JsonObject>()
@@ -106,6 +150,7 @@ class WebLibraryProtocolTest {
         assertEquals("Galaxy A35", result["deviceName"]!!.jsonPrimitive.content)
         assertEquals(8300, result["appBuild"]!!.jsonPrimitive.int)
         assertEquals(2, result["librarySize"]!!.jsonPrimitive.int)
+        assertEquals(JsonArray(listOf(JsonPrimitive("browse"))), result["features"])
     }
 
     @Test
@@ -198,6 +243,8 @@ class WebLibraryProtocolTest {
                 WebChapter(9876, "Chapter 140", 140.0, "Group", false, true, 3, true, 1728000000000),
                 WebChapter(9875, "Extra", -2.0, null, true, false, 0, false, -1),
             ),
+            inLibrary = false,
+            categoryIds = listOf(0, 3),
         )
         val session = greeted()
         session.receive(request(2, "manga.details", """{"mangaId": "123"}"""))
@@ -209,6 +256,8 @@ class WebLibraryProtocolTest {
         assertEquals("ongoing", result["status"]!!.string())
         assertEquals("rtl", result["readingMode"]!!.string())
         assertEquals(JsonNull, result["url"])
+        assertEquals(false, result["inLibrary"]!!.jsonPrimitive.boolean)
+        assertEquals(JsonArray(listOf(JsonPrimitive("3"))), result["categoryIds"])
         val chapters = result["chapters"]!!.jsonArray.map { it.jsonObject }
         assertEquals("9876", chapters[0]["chapterId"]!!.string())
         assertEquals(140.0, chapters[0]["number"]!!.jsonPrimitive.double)
@@ -401,6 +450,226 @@ class WebLibraryProtocolTest {
         session.receive(request(3, "library.list"))
         runCurrent()
         assertNull(sink.texts.firstOrNull { it["id"]!!.jsonPrimitive.long == 3L })
+    }
+
+    @Test
+    fun `sources list puts pinned sources first, then language and name, with string ids`() = runTest {
+        backend.sources += listOf(
+            WebSource(1, "Zeta", "en", supportsLatest = true, pinned = false),
+            WebSource(2, "alpha", "ja", supportsLatest = false, pinned = true),
+            WebSource(3, "Beta", "en", supportsLatest = true, pinned = false),
+            WebSource(4, "NoLang", "", supportsLatest = false, pinned = false),
+            WebSource(5, "Comick", "en", supportsLatest = true, pinned = true),
+            WebSource(2499283573021220255, "MangaDex", "de", supportsLatest = true, pinned = false),
+        )
+        val session = greeted()
+        session.receive(request(2, "sources.list"))
+        runCurrent()
+        val sources = sink.result(2)["sources"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(
+            listOf("2", "5", "2499283573021220255", "3", "1", "4"),
+            sources.map { it["sourceId"]!!.string() },
+        )
+        assertEquals(
+            Json.parseToJsonElement(
+                """{"sourceId": "2", "name": "alpha", "lang": "ja", "supportsLatest": false, "pinned": true}""",
+            ),
+            sources[0],
+        )
+    }
+
+    @Test
+    fun `source icon is binary, or not found without one`() = runTest {
+        val session = greeted()
+        session.receive(request(2, "source.icon", """{"sourceId": "1"}"""))
+        runCurrent()
+        assertEquals("not_found", sink.errorCode(2))
+        backend.icon = byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte())
+        session.receive(request(3, "source.icon", """{"sourceId": "1"}"""))
+        session.receive(request(4, "source.icon", "{}"))
+        runCurrent()
+        assertEquals("image/png", sink.result(3)["contentType"]!!.string())
+        assertEquals("bad_request", sink.errorCode(4))
+    }
+
+    @Test
+    fun `source filters are a fresh list, empty without filters, not found for unknown sources`() = runTest {
+        backend.filterLists[1] = { FilterList(CheckBox("Completed")) }
+        backend.filterLists[2] = { FilterList() }
+        val session = greeted()
+        session.receive(request(2, "source.filters", """{"sourceId": "1"}"""))
+        session.receive(request(3, "source.filters", """{"sourceId": "2"}"""))
+        session.receive(request(4, "source.filters", """{"sourceId": "3"}"""))
+        runCurrent()
+        assertEquals(
+            Json.parseToJsonElement("""[{"type": "checkbox", "name": "Completed", "state": false}]"""),
+            sink.result(2)["filters"],
+        )
+        assertEquals(JsonArray(emptyList()), sink.result(3)["filters"])
+        assertEquals("not_found", sink.errorCode(4))
+    }
+
+    @Test
+    fun `source browse returns stored titles with string ids and the next page flag`() = runTest {
+        backend.sources += WebSource(1, "MangaDex", "en", supportsLatest = true, pinned = false)
+        backend.page = WebBrowsePage(
+            listOf(
+                WebBrowseItem(5521, "Frieren", "https://example.org/c.jpg", inLibrary = false),
+                WebBrowseItem(Long.MAX_VALUE, "Dandadan", null, inLibrary = true),
+            ),
+            hasNextPage = true,
+        )
+        val session = greeted()
+        session.receive(request(2, "source.browse", """{"sourceId": "1", "mode": "popular", "page": 1}"""))
+        session.receive(
+            request(
+                3,
+                "source.browse",
+                """{"sourceId": "1", "mode": "search", "query": "frieren", "page": 2, "filters": null}""",
+            ),
+        )
+        session.receive(request(4, "source.browse", """{"sourceId": "1", "mode": "latest", "query": "x", "page": 3}"""))
+        runCurrent()
+        assertEquals(
+            Json.parseToJsonElement(
+                """
+                {"items": [
+                  {"mangaId": "5521", "title": "Frieren", "thumbnailUrl": "https://example.org/c.jpg", "inLibrary": false},
+                  {"mangaId": "9223372036854775807", "title": "Dandadan", "thumbnailUrl": null, "inLibrary": true}
+                ], "hasNextPage": true}
+                """,
+            ),
+            sink.result(2),
+        )
+        assertEquals(
+            listOf(
+                BrowseCall(1, WebBrowseMode.POPULAR, "", 1, null),
+                BrowseCall(1, WebBrowseMode.SEARCH, "frieren", 2, null),
+                // The query is only for search.
+                BrowseCall(1, WebBrowseMode.LATEST, "", 3, null),
+            ),
+            backend.browsed,
+        )
+    }
+
+    @Test
+    fun `source browse applies filter states to a fresh list, only for search`() = runTest {
+        backend.sources += WebSource(1, "MangaDex", "en", supportsLatest = true, pinned = false)
+        backend.filterLists[1] = { FilterList(CheckBox("Completed"), Select("Status")) }
+        val session = greeted()
+        session.receive(
+            request(
+                2,
+                "source.browse",
+                """{"sourceId": "1", "mode": "search", "query": "", "page": 1, "filters": [true, 1]}""",
+            ),
+        )
+        session.receive(
+            request(3, "source.browse", """{"sourceId": "1", "mode": "search", "page": 1, "filters": [true]}"""),
+        )
+        session.receive(
+            request(4, "source.browse", """{"sourceId": "1", "mode": "search", "page": 1, "filters": [true, 2]}"""),
+        )
+        session.receive(
+            request(5, "source.browse", """{"sourceId": "1", "mode": "popular", "page": 1, "filters": [true]}"""),
+        )
+        runCurrent() // At most 4 requests at a time.
+        session.receive(
+            request(6, "source.browse", """{"sourceId": "1", "mode": "search", "page": 1, "filters": "all"}"""),
+        )
+        runCurrent()
+        assertEquals(listOf(true, 1), backend.browsed[0].filters!!.map { it.state })
+        assertEquals("", backend.browsed[0].query)
+        assertEquals("bad_request", sink.errorCode(3))
+        assertEquals(
+            "The source's filters changed, reload them",
+            sink.response(3)["error"]!!.jsonObject["message"]!!.string(),
+        )
+        assertEquals("bad_request", sink.errorCode(4))
+        assertEquals("bad_request", sink.errorCode(6))
+        assertEquals(listOf(WebBrowseMode.SEARCH, WebBrowseMode.POPULAR), backend.browsed.map { it.mode })
+        assertNull(backend.browsed[1].filters)
+    }
+
+    @Test
+    fun `source browse refuses unknown sources, modes and pages, and latest when unsupported`() = runTest {
+        backend.sources += WebSource(1, "NoLatest", "en", supportsLatest = false, pinned = false)
+        val session = greeted()
+        session.receive(request(2, "source.browse", """{"sourceId": "9", "mode": "popular", "page": 1}"""))
+        session.receive(request(3, "source.browse", """{"sourceId": "1", "mode": "latest", "page": 1}"""))
+        session.receive(request(4, "source.browse", """{"sourceId": "1", "mode": "random", "page": 1}"""))
+        session.receive(request(5, "source.browse", """{"sourceId": "1", "mode": "popular", "page": 0}"""))
+        runCurrent() // At most 4 requests at a time.
+        session.receive(request(6, "source.browse", """{"sourceId": "1", "page": 1}"""))
+        session.receive(request(7, "source.browse", """{"sourceId": "1", "mode": "search", "query": 5, "page": 1}"""))
+        runCurrent()
+        assertEquals("not_found", sink.errorCode(2))
+        (3L..7L).forEach { id -> assertEquals("bad_request", sink.errorCode(id), "request $id") }
+        assertTrue(backend.browsed.isEmpty())
+    }
+
+    @Test
+    fun `manga library adds and removes with string category ids`() = runTest {
+        backend.titles[5521] = WebLibraryMembership(5521, inLibrary = false, categoryIds = emptyList())
+        val session = greeted()
+        session.receive(request(2, "manga.library", """{"mangaId": "5521", "inLibrary": true, "categoryIds": ["3"]}"""))
+        runCurrent()
+        session.receive(request(3, "manga.library", """{"mangaId": "5521", "inLibrary": true, "categoryIds": null}"""))
+        runCurrent()
+        session.receive(request(4, "manga.library", """{"mangaId": "5521", "inLibrary": true, "categoryIds": []}"""))
+        runCurrent()
+        session.receive(request(5, "manga.library", """{"mangaId": "5521", "inLibrary": false}"""))
+        runCurrent()
+        assertEquals(
+            Json.parseToJsonElement("""{"mangaId": "5521", "inLibrary": true, "categoryIds": ["3"]}"""),
+            sink.result(2),
+        )
+        assertEquals(false, sink.result(5)["inLibrary"]!!.jsonPrimitive.boolean)
+        assertEquals(
+            listOf(
+                Triple(5521L, true, listOf(3L)),
+                Triple(5521L, true, null),
+                Triple(5521L, true, emptyList()),
+                Triple(5521L, false, null),
+            ),
+            backend.libraryCalls,
+        )
+    }
+
+    @Test
+    fun `manga library edits the categories of a title already in the library`() = runTest {
+        backend.titles[7] = WebLibraryMembership(7, inLibrary = true, categoryIds = listOf(3))
+        val session = greeted()
+        session.receive(
+            request(2, "manga.library", """{"mangaId": "7", "inLibrary": true, "categoryIds": ["4", "5"]}"""),
+        )
+        runCurrent()
+        session.receive(request(3, "manga.library", """{"mangaId": "7", "inLibrary": true, "categoryIds": []}"""))
+        runCurrent()
+        assertEquals(
+            Json.parseToJsonElement("""{"mangaId": "7", "inLibrary": true, "categoryIds": ["4", "5"]}"""),
+            sink.result(2),
+        )
+        assertEquals(JsonArray(emptyList()), sink.result(3)["categoryIds"])
+        assertEquals(listOf(Triple(7L, true, listOf(4L, 5L)), Triple(7L, true, emptyList())), backend.libraryCalls)
+    }
+
+    @Test
+    fun `manga library leaves the default category out of the result and checks its params`() = runTest {
+        backend.titles[1] = WebLibraryMembership(1, inLibrary = true, categoryIds = listOf(0))
+        val session = greeted()
+        session.receive(request(2, "manga.library", """{"mangaId": "1", "inLibrary": true}"""))
+        session.receive(request(3, "manga.library", """{"mangaId": "2", "inLibrary": true}"""))
+        session.receive(request(4, "manga.library", """{"mangaId": "1"}"""))
+        session.receive(request(5, "manga.library", """{"mangaId": "1", "inLibrary": "yes"}"""))
+        runCurrent() // At most 4 requests at a time.
+        session.receive(request(6, "manga.library", """{"mangaId": "1", "inLibrary": true, "categoryIds": "3"}"""))
+        session.receive(request(7, "manga.library", """{"mangaId": "1", "inLibrary": true, "categoryIds": ["x"]}"""))
+        runCurrent()
+        assertEquals(JsonArray(emptyList()), sink.result(2)["categoryIds"])
+        assertEquals("not_found", sink.errorCode(3))
+        (4L..7L).forEach { id -> assertEquals("bad_request", sink.errorCode(id), "request $id") }
+        assertEquals(2, backend.libraryCalls.size)
     }
 
     private fun kotlinx.serialization.json.JsonElement.string(): String = jsonPrimitive.content

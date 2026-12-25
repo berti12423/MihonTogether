@@ -10,6 +10,12 @@ const t = await load("src/weblibrary/translator.ts");
 const logic = await load("src/logic.ts");
 
 const settle = async (n = 5) => { for (let i = 0; i < n; i++) await new Promise((resolve) => setImmediate(resolve)); };
+/** Settles until [done] holds: hashing with crypto.subtle runs off the main thread and can take a while on a busy machine (2 s at most). */
+const settleUntil = async (done) => {
+  const end = Date.now() + 2_000;
+  while (!done() && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 1));
+  await settle();
+};
 
 /** Manual timers: tests decide when time passes. */
 function fakeTimers() {
@@ -282,15 +288,16 @@ test("a cache hit skips the translator; a miss translates and stores", async () 
     put: async (key, blob) => { stored.set(key, blob); },
   };
   const keys = [];
-  const key = async (bytes) => { const k = await t.cacheKey(bytes, "en-US", MODELS); keys.push(k); return k; };
+  // By page (the first byte): pages 0 and 1 are hashed at the same time and may finish in either order.
+  const key = async (bytes) => { const k = await t.cacheKey(bytes, "en-US", MODELS); keys[bytes[0]] = k; return k; };
   const { queue, jobs, add } = queueHarness({ cache, key, ahead: 1 });
   stored.set(await t.cacheKey(Uint8Array.of(0, 1, 2), "en-US", MODELS), new Blob(["cached 0"]));
   add(0, 1);
-  await settle();
+  await settleUntil(() => queue.status(0)?.blob && jobs.length);
   assert.equal(await queue.status(0).blob.text(), "cached 0");
   assert.deepEqual(jobs.map((j) => j.index), [1], "only the miss went to the translator");
   jobs[0].resolve(new Blob(["fresh 1"]));
-  await settle();
+  await settleUntil(() => stored.size === 2);
   assert.equal(await stored.get(keys[1]).text(), "fresh 1");
   assert.equal(stored.size, 2);
 });

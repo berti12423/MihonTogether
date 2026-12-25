@@ -1757,4 +1757,17 @@
     <string name="translate_pc_error_loading">Your PC is still loading the models. Try again in a moment.</string>
     <string name="translate_pc_error_unpaired">Pair this phone with your PC in Translation settings first.</string>
     <string name="translate_pc_edit_unavailable">Editing isn\'t available with My PC (Koharu): your PC draws the finished page.</string>
+    <!-- Share with friends (manga page), 2026-12-25 -->
+    <string name="social_share_with_friends">Share with friends</string>
+    <string name="social_share_note_hint">Add a note (optional)</string>
+    <string name="social_share_source_visible">Your friends will see the source</string>
+    <string name="social_share_no_friends">Add friends to share titles with them.</string>
+    <string name="social_share_search_friends">Search friends</string>
+    <string name="social_share_sent_one">Sent to 1 friend</string>
+    <string name="social_share_sent">Sent to %1$d friends</string>
+    <string name="social_share_sent_partial">Sent to %1$d of %2$d friends. Not sent to %3$s</string>
+    <string name="social_share_sent_none">Not sent to %1$s. Try again.</string>
+    <string name="social_share_unavailable">This title can\'t be shared.</string>
+    <string name="social_via_source">via %1$s</string>
+    <string name="push_shared_title">%1$s sent you %2$s · via %3$s</string>
 </resources>

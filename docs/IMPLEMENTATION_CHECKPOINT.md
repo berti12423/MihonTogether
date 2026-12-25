@@ -1,6 +1,21 @@
 # Multiplayer implementation checkpoint
 
-## Relay credential cache (2026-11-21, branch `fix/relay-credential-cache`)
+## Web browse/search and Share with friends (2026-12-25, released as build 8540)
+
+Released 2026-12-25 with Berti's approval: merged to `main` (`0cf13986e`); `deploy-production.ps1 -Only functions,hosting` (verify-all passed) deployed the `message` push `source` field and the website; `apk.json` offers 0.21.2-8540 from the GitHub release `build-8540` (arm64 48.5 MB, SHA-256 `AEC99DBA…A854E4019`, certificate `68f35fb3…23a9`).
+
+Built by three parallel agents against specs written first: `docs/WEB_LIBRARY_PROTOCOL.md` "Browse and search" and `docs/SHARE_WITH_FRIENDS.md`.
+
+- **Phone** (`feat/web-browse-phone`): `hello` `features: ["browse"]`; `sources.list`, `source.icon`, `source.filters` (all 8 filter types; group children other than text/checkbox/tristate/select/sort are left out on both sides so positions line up), `source.browse` (the app's Browse paging, results stored like Browse), `manga.library` (add with the app's category rules, remove, edit categories of a library title; null keeps them). Cover/details/pages/progress accept browsed titles; `library.list` stays library-only. Decisions are pure functions in `WebLibraryRules`; `WebLibraryAppBackend` itself has no unit tests (needs Android and the database).
+- **Website** (`feat/web-browse-web`): `/my-library/browse` (sources, global search with per-source rows, pinned only), `/my-library/browse/:sourceId` (popular/latest/search, filter panel, paging deduplicated by `mangaId`), Add to library / category picker / remove on the title page, "update your phone" gate. Also fixed a flaky translator cache test.
+- **Share with friends** (`feat/share-with-friends`): manga page overflow → sheet to pick friends + note, one `socialMessage` per friend through the single `TitleShare` content builder; partial-failure snackbar. Backend: `message` pushes gain optional `source`; Android notification "{name} sent you {title} · via {source}" (a note sits before "via", since the server preview includes it); chat cards on Android and web read "via {source}".
+- **Verified on the merged branch:** backend 94, emulator 35, Android 440 (3 skipped) with spotless, migrations and `assembleDebug`, web 100 with typecheck and build, floor guard clean. **Not verified:** a real phone against the website, the share sheet and notification on a device. 
+
+## Released 2026-11-21: build 8520 (relay credential cache)
+
+Approved by Berti. Hosting deployed through `deploy-production.ps1 -Only hosting` (verify-all passed); `apk.json` offers 0.21.2-8520 from the GitHub release `build-8520` (arm64 48.5 MB, SHA-256 `D0AD3C4A…B5539093D`, certificate `68f35fb3…23a9`). Public snapshot `b082daa3f`. With Berti's OK, the affected friend's `quotas/{uid}` was read (200/200 `socialIceServers`, 2 other calls today) and only that count was set to 0 (total lowered by 200, guarded by the document's update time). **Not tested:** a real phone through a day of reconnects.
+
+## Relay credential cache (2026-11-21, merged to `main`)
 
 A friend's browser got `RESOURCE_EXHAUSTED` "Daily limit reached" from `socialIceServers` (200 calls per account per day). Cause: both sides fetched relay credentials for every connection, and since build 8516 the web reconnects every few seconds for 2 minutes, so a few shaky stretches used the day's calls; after that the web silently fell back to direct only, which can't work from his network. Now the credentials (valid 12 h) are reused for 4 h per side (`relayCache` in `web/src/weblibrary/protocol.ts`, `WebLibraryRelayCache` in `WebLibraryPeer.kt`, per account on the phone); a missing relay is retried after 5 minutes. Verified: web 80 tests, Android 412, new cache tests on both sides. The server limit is unchanged.
 

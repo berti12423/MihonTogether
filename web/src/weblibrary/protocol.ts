@@ -11,7 +11,8 @@ export const IMAGE_TIMEOUT_MS = 60_000;
 
 // ---------- wire types ----------
 
-export interface Hello { protocol: number; deviceName: string; appBuild: number; librarySize: number }
+/** `features`: what the phone supports beyond the base methods (`"browse"`: Browse and search). */
+export interface Hello { protocol: number; deviceName: string; appBuild: number; librarySize: number; features?: string[] }
 export interface Category { categoryId: string; name: string; order: number }
 export interface LibraryManga {
   mangaId: string; title: string; author: string | null; sourceId: string; sourceName: string; unread: number; downloaded: number;
@@ -26,6 +27,8 @@ export interface Chapter {
 export interface MangaDetails {
   mangaId: string; title: string; author: string | null; artist: string | null; description: string | null; status: string;
   genres: string[]; sourceName: string; url: string | null; readingMode: ReadingMode; chapters: Chapter[];
+  /** Phones with Browse: whether the title is in the library, and its categories (empty = default). */
+  inLibrary?: boolean; categoryIds?: string[];
 }
 export interface ChapterPages { chapterId: string; pageCount: number; downloaded: boolean }
 export interface BinaryResult { contentType: string; bytes: Uint8Array }
@@ -276,13 +279,18 @@ export class ProtocolClient {
 
 // ---------- helpers for the pages (pure) ----------
 
-export type LibraryRoute = { view: "list" } | { view: "manga"; mangaId: string } | { view: "reader"; mangaId: string; chapterId: string };
+export type LibraryRoute = { view: "list" } | { view: "manga"; mangaId: string } | { view: "reader"; mangaId: string; chapterId: string }
+  | { view: "browse" } | { view: "source"; sourceId: string };
 const ID = "[A-Za-z0-9_-]{1,64}";
 const ROUTE = new RegExp(`^/my-library(?:/(${ID})(?:/(${ID}))?)?/?$`);
 
-/** `/my-library`, `/my-library/:mangaId`, `/my-library/:mangaId/:chapterId`; null for anything else. */
+/**
+ * `/my-library`, `/my-library/:mangaId`, `/my-library/:mangaId/:chapterId`, `/my-library/browse` and
+ * `/my-library/browse/:sourceId` (IDs from the phone are numbers, so "browse" is never a title); null for anything else.
+ */
 export function parseLibraryRoute(path: string): LibraryRoute | null {
   const match = ROUTE.exec(path);
+  if (match?.[1] === "browse") return match[2] ? { view: "source", sourceId: match[2] } : { view: "browse" };
   if (!match) return null;
   if (match[2]) return { view: "reader", mangaId: match[1], chapterId: match[2] };
   if (match[1]) return { view: "manga", mangaId: match[1] };

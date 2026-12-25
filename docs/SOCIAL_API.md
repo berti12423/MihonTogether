@@ -268,3 +268,7 @@ Berti's decision: invisible mode hides everything from friends, not only presenc
 ### Account deletion and rooms (2026-10-14)
 
 Account deletion leaves each room first, through the same logic as `leave` (`SocialService.departRoom`, without the friendship checks, since the account's edges may already be going): a member is removed, a host hands over to the longest-present member, and a room with fewer than two people left ends. Only rooms that ended are removed entirely (room, lease, chat, every participant's index entry); a room others are still in carries on, and the deleted user's old chat lines stay until the room closes, like group chats.
+
+### Shared title push source (2026-12-25)
+
+The `message` push for a message whose `content` has a `source` gains an optional `source` (string, the source's display name, e.g. "MangaDex") next to the existing `name`, `title` and `uid`; messages without a content source send no `source`. No field was removed or renamed, and older apps ignore it. Apps show "{name} sent you {title} · via {source}"; chat title cards read "via {source}". Used by "Share with friends" on the manga page (`docs/SHARE_WITH_FRIENDS.md`), which sends one ordinary `socialMessage` `send` with `content` per picked friend.

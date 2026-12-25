@@ -301,7 +301,7 @@ fun TitleCard(content: SocialContent, onClick: () -> Unit) {
             )
             content.source?.let {
                 Text(
-                    it.name,
+                    stringResource(MR.strings.social_via_source, it.name),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

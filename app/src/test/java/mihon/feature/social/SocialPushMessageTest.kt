@@ -73,6 +73,30 @@ class SocialPushMessageTest {
     }
 
     @Test
+    fun `a shared title push carries its source, and the title without the book mark`() {
+        val shared = SocialPushMessage.parse(
+            mapOf(
+                "kind" to "message",
+                "name" to "Berti",
+                "title" to "📖 One Piece",
+                "uid" to "b1",
+                "source" to "MangaDex",
+            ),
+        )!!
+        assertEquals("MangaDex", shared.source)
+        assertEquals("One Piece", shared.sharedTitle())
+        // Without a source (older servers, plain messages, the chat's 📖 picker) the text stays as sent.
+        val plain = SocialPushMessage.parse(mapOf("kind" to "message", "name" to "Berti", "title" to "📖 One Piece"))!!
+        assertNull(plain.source)
+        assertNull(plain.sharedTitle())
+        // Only private messages; blank and over-long sources are cut or dropped.
+        assertNull(SocialPushMessage("group_message", "Berti", title = "📖 X", source = "S").sharedTitle())
+        assertNull(SocialPushMessage.parse(mapOf("kind" to "message", "name" to "B", "source" to "  "))!!.source)
+        val long = SocialPushMessage.parse(mapOf("kind" to "message", "name" to "B", "source" to "s".repeat(99)))!!
+        assertEquals(80, long.source!!.length)
+    }
+
+    @Test
     fun `kinds match the backend`() {
         val domain = listOf(File("../backend/src/domain.ts"), File("backend/src/domain.ts")).first { it.exists() }
         val declaration = Regex("""export type NoticeKind = (.*);""").find(domain.readText())!!.groupValues[1]

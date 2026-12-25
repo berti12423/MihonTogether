@@ -456,3 +456,9 @@ export function groupRecent<T extends { kind: string; title: string; contentKey:
   }
   return [...groups.values()];
 }
+
+/** A shared title card's source line: "via MangaDex"; null without a source. */
+export function viaSource(source: string | null): string | null {
+  const name = source?.trim();
+  return name ? `via ${name}` : null;
+}
